@@ -1,7 +1,8 @@
+
 import streamlit as st
-import sqlite3
 import pandas as pd
 import plotly.express as px
+from supabase import create_client
 
 # PAGE CONFIG
 st.set_page_config(
@@ -10,20 +11,79 @@ st.set_page_config(
     layout="wide"
 )
 
-# DATABASE
-conn = sqlite3.connect("expenses.db", check_same_thread=False)
+# SUPABASE CONNECTION
+if "supabase" not in st.session_state:
+    st.session_state.supabase = create_client(
+        st.secrets["SUPABASE_URL"],
+        st.secrets["SUPABASE_KEY"]
+    )
 
-conn.execute("""
-CREATE TABLE IF NOT EXISTS transactions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT,
-    category TEXT,
-    amount REAL,
-    date TEXT,
-    description TEXT
-)
-""")
-conn.commit()
+supabase = st.session_state.supabase
+# AUTHENTICATION
+
+if "logged_in" not in st.session_state:
+    st.session_state.logged_in = False
+
+if not st.session_state.logged_in:
+
+    st.title("💰 FinanceVista")
+    st.subheader("Welcome! Please Login or Sign Up")
+
+    login_tab, signup_tab = st.tabs(["Login", "Sign Up"])
+
+    with login_tab:
+        email = st.text_input("Email", key="login_email")
+        password = st.text_input(
+            "Password",
+            type="password",
+            key="login_password"
+        )
+
+        if st.button("Login"):
+            try:
+                response = supabase.auth.sign_in_with_password({
+                    "email": email,
+                    "password": password
+                })
+
+                st.session_state.logged_in = True
+                st.session_state.user = response.user
+                st.success("Login successful!")
+                st.rerun()
+
+            except Exception as e:
+                st.error(f"Login failed: {e}")
+
+    with signup_tab:
+        new_email = st.text_input("Email", key="signup_email")
+        new_password = st.text_input(
+            "Password",
+            type="password",
+            key="signup_password"
+        )
+
+        if st.button("Create Account"):
+            try:
+                response = supabase.auth.sign_up({
+                    "email": new_email,
+                    "password": new_password
+                })
+
+                if response.session:
+                    st.session_state.logged_in = True
+                    st.session_state.user = response.user
+                    st.success("Account created!")
+                    st.rerun()
+                else:
+                    st.success(
+                        "Account created! Please verify your email, "
+                        "then login."
+                    )
+
+            except Exception as e:
+                st.error(f"Signup failed: {e}")
+
+    st.stop()
 
 # CUSTOM CSS
 st.markdown("""
@@ -125,18 +185,22 @@ hr {
 """, unsafe_allow_html=True)
 
 
-# LOAD DATA
+# LOAD DATA FROM SUPABASE
+
 def load_data():
-    data = pd.read_sql_query(
-        "SELECT * FROM transactions ORDER BY date DESC, id DESC",
-        conn
-    )
+    response = supabase.table("transactions") \
+        .select("*") \
+        .order("date", desc=True) \
+        .execute()
+
+    data = pd.DataFrame(response.data)
+
     if not data.empty:
         data["date_dt"] = pd.to_datetime(
             data["date"], errors="coerce"
         )
-    return data
 
+    return data
 
 df = load_data()
 
@@ -147,7 +211,15 @@ st.sidebar.markdown("---")
 
 st.sidebar.subheader("Welcome!")
 st.sidebar.write("Manage your personal finance easily.")
+st.sidebar.write(
+    f"Logged in: {st.session_state.user.email}"
+)
 
+if st.sidebar.button("Logout"):
+    supabase.auth.sign_out()
+    st.session_state.logged_in = False
+    st.session_state.user = None
+    st.rerun()
 st.sidebar.markdown("---")
 
 page = st.sidebar.radio(
@@ -398,19 +470,13 @@ elif page == "Add Transaction":
 
             if amount > 0:
 
-                conn.execute("""
-                    INSERT INTO transactions
-                    (type, category, amount, date, description)
-                    VALUES (?, ?, ?, ?, ?)
-                """, (
-                    transaction_type,
-                    category,
-                    amount,
-                    str(date),
-                    description
-                ))
-
-                conn.commit()
+                supabase.table("transactions").insert({
+                    "type": transaction_type,
+                    "category": category,
+                    "amount": amount,
+                    "date": str(date),
+                    "description": description
+                }).execute()
 
                 st.success("Transaction added successfully!")
                 st.rerun()
@@ -497,25 +563,15 @@ elif page == "Manage Transactions":
 
                 if new_amount > 0:
 
-                    conn.execute("""
-                        UPDATE transactions
-                        SET type=?, category=?, amount=?,
-                            date=?, description=?
-                        WHERE id=?
-                    """, (
-                        new_type,
-                        new_category,
-                        new_amount,
-                        str(new_date),
-                        new_description,
-                        selected_id
-                    ))
-
-                    conn.commit()
-
+                    supabase.table("transactions").update({
+                    "type": new_type,
+                    "category": new_category,
+                    "amount": new_amount,
+                    "date": str(new_date),
+                    "description": new_description
+                    }).eq("id", selected_id).execute()
                     st.success("Transaction updated successfully!")
                     st.rerun()
-
                 else:
                     st.error("Amount must be greater than zero.")
 
@@ -531,12 +587,10 @@ elif page == "Manage Transactions":
 
             if confirm:
 
-                conn.execute(
-                    "DELETE FROM transactions WHERE id=?",
-                    (selected_id,)
-                )
+                supabase.table("transactions").delete() \
+                .eq("id", selected_id).execute()
 
-                conn.commit()
+
 
                 st.success("Transaction deleted successfully!")
                 st.rerun()
