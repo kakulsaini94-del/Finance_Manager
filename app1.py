@@ -1,4 +1,3 @@
-
 import streamlit as st
 import pandas as pd
 import plotly.express as px
@@ -23,6 +22,8 @@ supabase = st.session_state.supabase
 
 if "logged_in" not in st.session_state:
     st.session_state.logged_in = False
+if "user" not in st.session_state:
+    st.session_state.user = None
 
 if not st.session_state.logged_in:
 
@@ -46,10 +47,17 @@ if not st.session_state.logged_in:
                     "password": password
                 })
 
-                st.session_state.logged_in = True
-                st.session_state.user = response.user
-                st.success("Login successful!")
-                st.rerun()
+                if response.session and response.user:
+                    supabase.auth.set_session(
+                        response.session.access_token,
+                        response.session.refresh_token
+                    )
+                    st.session_state.user = response.user
+                    st.session_state.logged_in = True
+                    st.success("Login successful!")
+                    st.rerun()
+                else:
+                    st.error("Login failed. Please try again.")
 
             except Exception as e:
                 st.error(f"Login failed: {e}")
@@ -69,9 +77,10 @@ if not st.session_state.logged_in:
                     "password": new_password
                 })
 
-                if response.session:
+                if response.session and response.user:
+                    supabase.auth.set_session(response.session.access_token, response.session.refresh_token)
+                    st.session_state.user=response.user
                     st.session_state.logged_in = True
-                    st.session_state.user = response.user
                     st.success("Account created!")
                     st.rerun()
                 else:
@@ -184,14 +193,20 @@ hr {
 </style>
 """, unsafe_allow_html=True)
 
-
 # LOAD DATA FROM SUPABASE
 
 def load_data():
-    response = supabase.table("transactions") \
-        .select("*") \
-        .order("date", desc=True) \
+
+    if st.session_state.user is None:
+        return pd.DataFrame()
+
+    response = (
+        supabase.table("transactions")
+        .select("*")
+        .eq("user_id", st.session_state.user.id)
+        .order("date", desc=True)
         .execute()
+    )
 
     data = pd.DataFrame(response.data)
 
@@ -202,6 +217,13 @@ def load_data():
 
     return data
 
+
+if (
+    not st.session_state.logged_in
+    or st.session_state.user is None
+):
+    st.stop()
+
 df = load_data()
 
 
@@ -211,9 +233,13 @@ st.sidebar.markdown("---")
 
 st.sidebar.subheader("Welcome!")
 st.sidebar.write("Manage your personal finance easily.")
-st.sidebar.write(
-    f"Logged in: {st.session_state.user.email}"
-)
+if st.session_state.user is not None:
+    st.sidebar.write(
+        f"Logged in: {st.session_state.user.email}"
+    )
+else:
+    st.sidebar.write("Not logged in.")
+    st.stop()
 
 if st.sidebar.button("Logout"):
     supabase.auth.sign_out()
@@ -328,10 +354,15 @@ if page == "Dashboard":
     with left:
 
         st.subheader("📈 Monthly Spending")
-
-        expense_data = filtered_df[
+        if not filtered_df.empty:
+            expense_data = filtered_df[
             filtered_df["type"] == "Expense"
-        ].copy()
+            ].copy()
+
+        else:
+            expense_data = pd.DataFrame(
+            columns=["type", "category", "amount", "date_dt"]
+            )
 
         if not expense_data.empty:
 
@@ -471,6 +502,7 @@ elif page == "Add Transaction":
             if amount > 0:
 
                 supabase.table("transactions").insert({
+                    "user_id": st.session_state.user.id,
                     "type": transaction_type,
                     "category": category,
                     "amount": amount,
@@ -569,7 +601,7 @@ elif page == "Manage Transactions":
                     "amount": new_amount,
                     "date": str(new_date),
                     "description": new_description
-                    }).eq("id", selected_id).execute()
+                    }).eq("id", selected_id).eq("user_id", st.session_state.user.id).execute()
                     st.success("Transaction updated successfully!")
                     st.rerun()
                 else:
@@ -588,7 +620,7 @@ elif page == "Manage Transactions":
             if confirm:
 
                 supabase.table("transactions").delete() \
-                .eq("id", selected_id).execute()
+                .eq("id", selected_id).eq("user_id", st.session_state.user.id).execute()
 
 
 
